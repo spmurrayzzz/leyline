@@ -229,6 +229,9 @@ export function createDictationStorage(onChange, onError, { host = false } = {})
           installed.add(model.id)
           return
         }
+        const { applyTlsTrust } = await import('./pi-api/tls-trust.js')
+        const trust = applyTlsTrust()
+        if (trust.error) throw new Error(`The dictation model download could not apply certificate settings: ${trust.error}`)
         const urls = [model.url, ...(model.fallbackUrls || [])]
         for (const [index, url] of urls.entries()) {
           controller.signal.throwIfAborted()

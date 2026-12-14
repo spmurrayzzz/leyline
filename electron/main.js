@@ -46,7 +46,10 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock()
 if (!gotSingleInstanceLock) app.quit()
 
 const environmentReady = gotSingleInstanceLock
-  ? loadLoginShellEnvironment()
+  ? loadLoginShellEnvironment().then(async () => {
+    const { applyTlsTrustAtStartup } = await import('../server/pi-api/tls-trust.js')
+    applyTlsTrustAtStartup()
+  })
   : Promise.resolve()
 
 app.on('second-instance', (_event, argv) => {
