@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { supportedServiceTiers } from '../../lib/ultrafast.js'
 import { readServiceTierCatalog, saveServiceTierCatalog } from './service-tiers.js'
 
-const clientVersion = '0.166.0'
+const clientVersion = '0.177.4'
 const refreshInterval = 5 * 60 * 1000
 const retryInterval = 30 * 1000
 const catalogs = new Map()
