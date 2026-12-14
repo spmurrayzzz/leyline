@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { clearSessionServiceTier, readSessionServiceTier, saveSessionServiceTier } from '../../../server/pi-api/service-tiers.js'
 import {
-  supportedServiceTiers,
+  supportsServiceTierApi,
   SERVICE_TIER_COMMAND,
   SERVICE_TIER_STATUS_KEY,
   SERVICE_TIERS,
@@ -22,12 +22,13 @@ export default async function (pi) {
   let requestBoundaryAvailable = false
   let compacting = false
   let getProviderRequest
+  let getServiceTiers
   let restoreContext
   let requests = new WeakMap()
   const responses = new Map()
 
-  function availableTiers(ctx, model) {
-    return supportedServiceTiers(model, model && ctx.modelRegistry.isUsingOAuth(model))
+  function availableTiers(model) {
+    return getServiceTiers?.(model) || ['standard']
   }
 
   function publish(ctx) {
@@ -71,7 +72,7 @@ export default async function (pi) {
       const saved = readSessionServiceTier(ctx.sessionManager.getSessionId())
       if (!saved) return
       if (saved.provider !== ctx.model?.provider || saved.id !== ctx.model?.id
-        || saved.api !== ctx.model?.api || !availableTiers(ctx, ctx.model).includes(saved.tier)) {
+        || saved.api !== ctx.model?.api || !availableTiers(ctx.model).includes(saved.tier)) {
         clearSessionServiceTier(ctx.sessionManager.getSessionId())
         return
       }
@@ -124,6 +125,7 @@ export default async function (pi) {
     requestBoundaryAvailable = false
     compacting = false
     getProviderRequest = undefined
+    getServiceTiers = undefined
     restoreContext = undefined
     requests = new WeakMap()
     responses.clear()
@@ -137,7 +139,7 @@ export default async function (pi) {
       disable(ctx)
       return
     }
-    if (!availableTiers(ctx, ctx.model).includes(nextTier)) return
+    if (!availableTiers(ctx.model).includes(nextTier)) return
     if (!requestBoundaryAvailable) {
       ctx.ui.notify('Service tiers require the Leyline request boundary.', 'warning')
       return
@@ -173,22 +175,29 @@ export default async function (pi) {
     const { model, tier: requestTier } = request
     if (model.provider === 'openai-codex') {
       headers['x-codex-routing-hint'] = `model=${model.id}${requestTier === 'default' ? '' : `;tier=${requestTier}`}`
-    } else if (model.id === 'gpt-6-astra') {
+    } else {
       headers['OpenAI-Service-Tier'] = requestTier === 'ultrafast' ? 'ultrafast' : null
     }
   })
 
-  pi.events.on('leyline:request-boundary-ready', (currentRequest) => {
-    getProviderRequest = currentRequest
-    requestBoundaryAvailable = typeof currentRequest === 'function'
+  pi.events.on('leyline:request-boundary-ready', (boundary) => {
+    getProviderRequest = boundary.getProviderRequest
+    getServiceTiers = boundary.getServiceTiers
+    requestBoundaryAvailable = typeof getProviderRequest === 'function' && typeof getServiceTiers === 'function'
     restoreTier()
   })
-  pi.events.on('leyline:provider-request', ({ model, options, ctx }) => {
+  pi.events.on('leyline:provider-request', ({ model, options, serviceTiers, ctx }) => {
     if (!requestBoundaryAvailable || !options.signal || ctx.signal !== options.signal || compacting) return
     if (resetPending) disable(ctx)
     flushCleanup(ctx)
-    const tiers = availableTiers(ctx, model)
-    if (tiers.length === 1) return
+    if (!supportsServiceTierApi(model, model && ctx.modelRegistry.isUsingOAuth(model))) return
+    const tiers = serviceTiers || availableTiers(model)
+    if (tierModel?.provider === model.provider && tierModel?.id === model.id
+      && tierModel?.api === model.api && !tiers.includes(tier)) {
+      clearSessionServiceTier(ctx.sessionManager.getSessionId())
+      disable(ctx)
+      flushCleanup(ctx)
+    }
     const requestTier = tierModel?.provider === model.provider && tierModel?.id === model.id
       && tierModel?.api === model.api && tiers.includes(tier) ? tier : 'standard'
     const request = {

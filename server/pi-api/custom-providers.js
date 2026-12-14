@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { getAgentDir, ModelRuntime, readStoredCredential } from '@earendil-works/pi-coding-agent'
 import { lazyStream, normalizeContext } from '@earendil-works/pi-ai'
 import { readPiConfig } from './pi-config.js'
+import { createServiceTierCatalog } from './service-tier-catalog.js'
 
 export const KEYLESS_AUTH_SOURCE = 'No credentials'
 const marker = `leyline-keyless-${randomUUID()}`
@@ -117,9 +118,10 @@ export function streamResolvedProvider(provider, model, context, options, resolu
   })
 }
 
-export function wrapModelRuntime(runtime) {
+export function wrapModelRuntime(runtime, withRequest) {
   if (runtime[targetKey]) return runtime
   if (wrappers.has(runtime)) return wrappers.get(runtime)
+  const serviceTiers = createServiceTierCatalog(runtime)
   const stream = (method, model, context, options = {}) => lazyStream(model, async () => {
     const transcript = normalizeContext(context)
     if (method === 'streamSimple' && model.api === 'pi-virtual') {
@@ -136,11 +138,13 @@ export function wrapModelRuntime(runtime) {
     if (!provider) throw new Error(`Unknown provider: ${model.provider}`)
     const resolution = await runtime.getAuth(model, { apiKey: options.apiKey, env: options.env, signal: options.signal })
     if (!resolution) throw new Error(`Provider is not configured: ${model.provider}`)
-    return streamResolvedProvider(provider, model, transcript, options, resolution, method)
+    const dispatch = () => streamResolvedProvider(provider, model, transcript, options, resolution, method)
+    return withRequest ? withRequest(model, options, resolution, dispatch) : dispatch()
   })
   const proxy = new Proxy(runtime, {
     get(target, key) {
       if (key === targetKey) return target
+      if (key === 'getServiceTiers' || key === 'refreshServiceTiers') return serviceTiers[key]
       if (key === 'stream' || key === 'streamSimple') return (model, context, options) => stream(key, model, context, options)
       if (key === 'complete' || key === 'completeSimple') return (model, context, options) => stream(key === 'complete' ? 'stream' : 'streamSimple', model, context, options).result()
       if (key === 'getAuth') return async (...args) => {

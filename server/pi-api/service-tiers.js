@@ -48,6 +48,28 @@ export function clearSessionServiceTier(sessionId) {
   }
 }
 
+export function readServiceTierCatalog(key) {
+  const db = openDb()
+  try {
+    const row = db.prepare('SELECT models, fetched_at AS fetchedAt FROM service_tier_catalogs WHERE cache_key = ?').get(key)
+    return row && { models: JSON.parse(row.models), fetchedAt: row.fetchedAt }
+  } finally {
+    db.close()
+  }
+}
+
+export function saveServiceTierCatalog(key, models, fetchedAt) {
+  const db = openDb()
+  try {
+    db.prepare(`
+      INSERT INTO service_tier_catalogs (cache_key, models, fetched_at) VALUES (?, ?, ?)
+      ON CONFLICT(cache_key) DO UPDATE SET models = excluded.models, fetched_at = excluded.fetched_at
+    `).run(key, JSON.stringify(models), fetchedAt)
+  } finally {
+    db.close()
+  }
+}
+
 function openDb() {
   const path = join(process.env.LEYLINE_MEMORY_DIR || join(homedir(), '.local', 'share', 'leyline'), 'memory.sqlite')
   mkdirSync(dirname(path), { recursive: true })
@@ -63,6 +85,11 @@ function openDb() {
         api TEXT NOT NULL,
         tier TEXT NOT NULL CHECK (tier IN ('fast', 'ultrafast')),
         updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS service_tier_catalogs (
+        cache_key TEXT PRIMARY KEY,
+        models TEXT NOT NULL,
+        fetched_at INTEGER NOT NULL
       );
     `)
     return db

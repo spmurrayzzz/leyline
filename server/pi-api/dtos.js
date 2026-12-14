@@ -8,8 +8,6 @@ import { compactionCutEntryId } from './compaction-boundary.js'
 import { emptyExtensionUiState } from './extension-ui.js'
 import {
   SERVICE_TIER_COMMAND,
-  supportedServiceTiers,
-  supportsUltrafastWithAuth,
   ULTRAFAST_COMMAND,
 } from '../../lib/ultrafast.js'
 import { applyRolloutFeedback } from './rollout-feedback.js'
@@ -214,14 +212,14 @@ function slashCommandDtos(session) {
 
 function modelDto(model, modelRuntime) {
   if (!model) return undefined
-  const isUsingSubscription = modelRuntime.isUsingSubscription(model.provider)
+  const serviceTiers = modelRuntime.getServiceTiers(model)
   return {
     id: model.id,
     name: model.name,
     provider: model.provider,
     supportsImages: model.input?.includes('image') === true,
-    serviceTiers: supportedServiceTiers(model, isUsingSubscription),
-    supportsUltrafast: supportsUltrafastWithAuth(model, isUsingSubscription),
+    serviceTiers,
+    supportsUltrafast: serviceTiers.includes('ultrafast'),
     availableThinkingLevels: modelThinkingLevels(model),
   }
 }

@@ -106,7 +106,6 @@ import {
   SERVICE_TIER_COMMAND,
   SERVICE_TIERS,
   serviceTierFromStatuses,
-  supportedServiceTiers,
   ULTRAFAST_COMMAND,
 } from '../../lib/ultrafast.js'
 
@@ -484,7 +483,10 @@ async function buildRuntimeResult(
       },
     })
     services.requestEvents = requestEvents
-    services.getProviderRequest = () => requestContext.getStore()
+    services.requestBoundary = {
+      getProviderRequest: () => requestContext.getStore(),
+      getServiceTiers: model => services.modelRuntime.getServiceTiers(model),
+    }
     services.tracingBinding = tracingBinding
     previousExtensions = reloadServices && services.resourceLoader.getExtensions()
     if (reloadServices) {
@@ -500,8 +502,24 @@ async function buildRuntimeResult(
         }
       }
     }
-    services.modelRuntime = wrapModelRuntime(services.modelRuntime)
+    services.modelRuntime = wrapModelRuntime(services.modelRuntime, async (requestModel, options, resolution, dispatch) => {
+      if (options?.signal && options.signal === runtime?.session.agent.signal
+        && options.sessionId === runtime.session.sessionManager.getSessionId()) {
+        const serviceTiers = systemPrompt ? undefined : await services.modelRuntime.refreshServiceTiers({
+          model: requestModel, resolution, signal: options.signal,
+        })
+        requestEvents.emit('leyline:provider-request', {
+          model: requestModel,
+          options,
+          serviceTiers,
+          ctx: runtime.session.extensionRunner.createContext(),
+        })
+        tracing.observe(runtime.session, { type: 'provider_request', model: requestModel })
+      }
+      return requestContext.run(options, dispatch)
+    })
     await refreshCustomProviders(services.modelRuntime)
+    if (!systemPrompt) await services.modelRuntime.refreshServiceTiers()
     if (!systemPrompt) {
       const extensions = services.resourceLoader.getExtensions()
       extensions.extensions = preferBundledExtensions(extensions).extensions
@@ -536,21 +554,7 @@ async function buildRuntimeResult(
     installVisionDelegationContext(runtime.session, systemPrompt ? undefined : (images, signal, requestModel) => {
       return prepareVisionDelegation(runtime.session, images, signal, requestModel)
     })
-    const streamFunction = runtime.session.agent.streamFunction
-    runtime.session.agent.streamFunction = (requestModel, context, options) => {
-      const requestOptions = { ...options }
-      if (options?.signal && options.signal === runtime.session.agent.signal
-        && options.sessionId === runtime.session.sessionManager.getSessionId()) {
-        requestEvents.emit('leyline:provider-request', {
-          model: requestModel,
-          options: requestOptions,
-          ctx: runtime.session.extensionRunner.createContext(),
-        })
-        tracing.observe(runtime.session, { type: 'provider_request', model: requestModel })
-      }
-      return requestContext.run(requestOptions, () => streamFunction(requestModel, context, requestOptions))
-    }
-    requestEvents.emit('leyline:request-boundary-ready', services.getProviderRequest)
+    requestEvents.emit('leyline:request-boundary-ready', services.requestBoundary)
     return runtime
   } catch (error) {
     try {
@@ -2011,13 +2015,6 @@ async function setSessionServiceTier(handle, tier, signal, editing = false) {
   if (!session.extensionRunner.getCommand(SERVICE_TIER_COMMAND)) {
     throw new Error('Service tier selection is not available in this runtime.')
   }
-  const model = session.model
-  if (tier !== 'standard' && (!model || !supportedServiceTiers(
-    model,
-    session.modelRuntime.isUsingSubscription(model.provider),
-  ).includes(tier))) {
-    throw new Error('The service tier is not available for this model and authentication method.')
-  }
   if (signal?.aborted) return
 
   handle.settingServiceTier = true
@@ -2029,6 +2026,12 @@ async function setSessionServiceTier(handle, tier, signal, editing = false) {
   try {
     requireInitializedSession(handle)
     if (signal?.aborted || handle.runtime.session !== session) return
+    const model = session.model
+    if (tier !== 'standard') await session.modelRuntime.refreshServiceTiers({ model, signal })
+    if (signal?.aborted || handle.runtime.session !== session) return
+    if (tier !== 'standard' && (!model || !session.modelRuntime.getServiceTiers(model).includes(tier))) {
+      throw new Error('The service tier is not available for this model and authentication method.')
+    }
     await session.prompt(`/${SERVICE_TIER_COMMAND} ${tier}`, { source: 'api' })
     if (commandError) throw new Error(`Could not save speed: ${commandError}`)
     if (serviceTierFromStatuses(handle.extensionUiState?.statuses) !== tier) {
@@ -2221,7 +2224,7 @@ async function bindRuntimeHandle(handle) {
   try {
     if (handle.bashExecution?.status !== 'running') handle.bashExecution = undefined
     await bindRuntimeHandleExtensions(handle, events)
-    handle.runtime.services.requestEvents?.emit('leyline:request-boundary-ready', handle.runtime.services.getProviderRequest)
+    handle.runtime.services.requestEvents?.emit('leyline:request-boundary-ready', handle.runtime.services.requestBoundary)
     if (runtimeShuttingDown) throw new Error('Runtime is shutting down')
   } finally {
     handle.bindingExtensions = false
